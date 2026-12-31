@@ -24,9 +24,9 @@ public sealed class ConfigStore
     public string StatePath => Path.Combine(DataDir, "state.json");
     public string LogPath => Path.Combine(DataDir, "log.txt");
 
-    public ConfigStore()
+    public ConfigStore(string? dataDir = null)
     {
-        DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GameModeTray");
+        DataDir = dataDir ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GameModeTray");
         Directory.CreateDirectory(DataDir);
     }
 
@@ -105,7 +105,12 @@ public sealed class ConfigStore
             if (rule.ProcessNames.Count == 0) continue;
             rule.LaunchPath ??= "";
             rule.LaunchArgs ??= "";
-            if (rule.CloseMethod != CloseMethods.Kill) rule.CloseMethod = CloseMethods.Graceful;
+            rule.CloseMethod = (rule.CloseMethod ?? "").Trim().ToLowerInvariant() switch
+            {
+                CloseMethods.Kill => CloseMethods.Kill,
+                CloseMethods.GracefulThenKill => CloseMethods.GracefulThenKill,
+                _ => CloseMethods.Graceful,
+            };
             if (rule.BrowserKind != BrowserKinds.Firefox && rule.BrowserKind != BrowserKinds.Chromium) rule.BrowserKind = BrowserKinds.None;
             rule.CloseInModes = (rule.CloseInModes ?? new List<string>())
                 .Where(m => cfg.FindMode(m) != null)
@@ -221,9 +226,20 @@ public sealed class ConfigStore
             });
         }
 
-        // qBittorrent: only closed in Ultra Performance (it would stop downloads otherwise).
+        // qBittorrent: only closed in Ultra Performance. Give it a chance to shut down cleanly (active downloads);
+        // if it is minimized to the tray and ignores the close request, force-close it after the grace period.
         string? qbit = FirstExisting(@"%ProgramFiles%\qBittorrent\qbittorrent.exe", @"%ProgramFiles(x86)%\qBittorrent\qbittorrent.exe");
-        if (qbit != null) cfg.Apps.Add(BrowserRule("qBittorrent", "qbittorrent", qbit, BrowserKinds.None, ultra.Id));
+        if (qbit != null)
+        {
+            cfg.Apps.Add(new AppRule
+            {
+                Name = "qBittorrent",
+                ProcessNames = new List<string> { "qbittorrent" },
+                LaunchPath = qbit,
+                CloseMethod = CloseMethods.GracefulThenKill,
+                CloseInModes = new List<string>(closeUltraOnly),
+            });
+        }
 
         return cfg;
     }

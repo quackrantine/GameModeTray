@@ -144,8 +144,10 @@ internal static class CliCommands
             string? dir = BrowserSession.FindProfileDir(rule);
             if (dir == null) continue;
             sb.AppendLine($"{rule.Name}: profile={dir} startupPage={BrowserSession.GetStartupPage(rule)}");
-            var urls = BrowserSession.GetOpenTabUrls(rule);
-            sb.AppendLine($"  {urls.Count} open tab(s):");
+            var urls = BrowserSession.GetOpenTabUrls(rule, out bool truncated);
+            sb.AppendLine(truncated
+                ? $"  first {urls.Count} tab(s) only — more were open (capture limit {BrowserSession.MaxCapturedTabs}):"
+                : $"  {urls.Count} open tab(s):");
             foreach (var url in urls) sb.AppendLine("    " + url);
         }
         if (sb.Length == 0)

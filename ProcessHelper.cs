@@ -73,7 +73,9 @@ internal static class ProcessHelper
     /// <summary>
     /// Closes every process matching <paramref name="processNames"/>.
     /// Returns -1 when nothing was running, 0 when everything closed, or the number of processes still alive.
-    /// "kill" terminates the process trees; "graceful" asks visible windows to close and waits — it never force-kills.
+    /// "graceful" asks visible windows to close and waits — it never force-kills.
+    /// "graceful-kill" asks windows to close, waits up to the grace period, then terminates whatever is left.
+    /// "kill" terminates the process trees immediately.
     /// </summary>
     public static int CloseProcesses(IReadOnlyList<string> processNames, string closeMethod, int gracefulTimeoutMs)
     {
@@ -87,24 +89,48 @@ internal static class ProcessHelper
             var roots = procs.Where(p => !(parentMap.TryGetValue(p.Id, out int ppid) && pids.Contains(ppid))).ToList();
             if (roots.Count == 0) roots = procs.ToList();
 
-            if (string.Equals(closeMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase))
-            {
-                foreach (var r in roots) KillTree(r);
-                // Children whose parent already died are not reached by Kill(entireProcessTree) in every case.
-                foreach (var p in procs)
-                {
-                    try { if (!p.HasExited) p.Kill(); } catch { /* best effort */ }
-                }
-                return WaitUntilGone(processNames, 1800);
-            }
+            bool killFirst = string.Equals(closeMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase);
+            if (killFirst) return KillAll(procs, roots, processNames);
 
-            PostCloseToWindows(pids);
-            return WaitUntilGone(processNames, gracefulTimeoutMs);
+            int posted = PostCloseToWindows(pids);
+            bool thenKill = string.Equals(closeMethod, CloseMethods.GracefulThenKill, StringComparison.OrdinalIgnoreCase);
+            // No visible window to ask (e.g. a tray-only app): don't sit out the grace period, nothing will answer WM_CLOSE.
+            if (thenKill && posted == 0) return KillAll(procs, roots, processNames);
+
+            int remaining = WaitUntilGone(processNames, gracefulTimeoutMs);
+            if (remaining == 0 || !thenKill) return remaining;
+
+            // Graceful-then-kill: the grace period is over and something is still running -> force-close it now.
+            return KillAll(procs, roots, processNames);
         }
         finally
         {
             foreach (var p in procs) p.Dispose();
         }
+    }
+
+    private static int KillAll(List<Process> procs, List<Process> roots, IReadOnlyList<string> processNames)
+    {
+        foreach (var r in roots) KillTree(r);
+        // Children whose parent already died are not reached by Kill(entireProcessTree) in every case.
+        foreach (var p in procs)
+        {
+            try { if (!p.HasExited) p.Kill(); } catch { /* best effort */ }
+        }
+        int remaining = WaitUntilGone(processNames, 1800);
+        if (remaining == 0) return 0;
+
+        // A process that (re)spawned while we were killing was not in the snapshot -> second pass.
+        var fresh = FindProcesses(processNames);
+        try
+        {
+            foreach (var p in fresh) KillTree(p);
+        }
+        finally
+        {
+            foreach (var p in fresh) p.Dispose();
+        }
+        return WaitUntilGone(processNames, 1200);
     }
 
     private static int WaitUntilGone(IEnumerable<string> processNames, int timeoutMs)
@@ -133,15 +159,21 @@ internal static class ProcessHelper
         }
     }
 
-    private static void PostCloseToWindows(HashSet<int> pids)
+    /// <summary>Posts WM_CLOSE to every visible top-level window of the given processes; returns how many windows were asked.</summary>
+    private static int PostCloseToWindows(HashSet<int> pids)
     {
+        int posted = 0;
         NativeMethods.EnumWindows((hWnd, _) =>
         {
             NativeMethods.GetWindowThreadProcessId(hWnd, out uint pid);
             if (pids.Contains((int)pid) && NativeMethods.IsWindowVisible(hWnd))
+            {
                 NativeMethods.PostMessage(hWnd, NativeMethods.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                posted++;
+            }
             return true;
         }, IntPtr.Zero);
+        return posted;
     }
 
     /// <summary>Starts an application the normal (non-elevated, shell) way. Throws when the exe is missing.</summary>

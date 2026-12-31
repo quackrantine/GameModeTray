@@ -185,6 +185,7 @@ public sealed class ModeController
 
         // Entries from a previously active mode stay pending; we only add to / remove from this list.
         var restore = _state.Restore.ToList();
+        var reopenChecks = new List<ReopenCheck>();
 
         foreach (var rule in cfg.Apps.ToList())
         {
@@ -207,22 +208,26 @@ public sealed class ModeController
 
                 if (remaining > 0)
                 {
-                    string how = string.Equals(rule.CloseMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase)
-                        ? "could not be closed"
-                        : "is still open (it refused to close — close it yourself or switch it to force-close in config.json)";
+                    string how;
+                    if (string.Equals(rule.CloseMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase))
+                        how = "could not be closed";
+                    else if (string.Equals(rule.CloseMethod, CloseMethods.GracefulThenKill, StringComparison.OrdinalIgnoreCase))
+                        how = "is still open even after force-closing";
+                    else
+                        how = "is still open (it refused to close — close it yourself or change 'How to close it' in Settings)";
                     res.Errors.Add($"{rule.Name} {how}");
                     _store.Log($"{mode.Name}: {rule.Name} still has {remaining} process(es) after closing ({rule.CloseMethod})");
                     continue;
                 }
 
                 res.ClosedApps.Add(rule.Name);
-                restore.Add(CaptureRestoreEntry(rule));
+                restore.Add(CaptureRestoreEntry(rule, res));
                 _store.Log($"{mode.Name}: closed {rule.Name} ({rule.CloseMethod})");
             }
             else if (entry != null)
             {
                 // The previous mode closed this app, but this mode keeps it open -> bring it back now.
-                if (RelaunchEntry(entry, rule, res)) restore.Remove(entry);
+                if (RelaunchEntry(entry, rule, res, reopenChecks)) restore.Remove(entry);
                 else _store.Log($"{mode.Name}: could not reopen {entry.Name} for this mode (will retry on Work)");
             }
         }
@@ -272,8 +277,8 @@ public sealed class ModeController
             _store.Log($"{mode.Name}: trimmed working sets of {trimmed} processes");
         }
 
-        // Give Windows a moment to release GPU memory and settle.
-        await Task.Delay(900).ConfigureAwait(false);
+        // Wait for relaunched apps to prove they stay up, and give Windows a moment to release GPU memory.
+        await Task.WhenAll(VerifyReopensAsync(reopenChecks, res), Task.Delay(900)).ConfigureAwait(false);
 
         _state.SavedAtLocal = DateTime.Now;
         _store.SaveState(_state);
@@ -287,7 +292,7 @@ public sealed class ModeController
         return res;
     }
 
-    private RestoreEntry CaptureRestoreEntry(AppRule rule)
+    private RestoreEntry CaptureRestoreEntry(AppRule rule, SwitchResult res)
     {
         var entry = new RestoreEntry
         {
@@ -306,8 +311,11 @@ public sealed class ModeController
         {
             try
             {
-                entry.BrowserUrls = BrowserSession.GetOpenTabUrls(rule);
-                _store.Log($"Captured {entry.BrowserUrls.Count} {rule.Name} tab(s)");
+                entry.BrowserUrls = BrowserSession.GetOpenTabUrls(rule, out bool truncated);
+                _store.Log($"Captured {entry.BrowserUrls.Count} {rule.Name} tab(s)" +
+                           (truncated ? $" (capture limit {BrowserSession.MaxCapturedTabs}; more tabs were open)" : ""));
+                if (truncated)
+                    res.Errors.Add($"{rule.Name}: more than {BrowserSession.MaxCapturedTabs} tabs were open, so only the first {entry.BrowserUrls.Count} were captured for reopening");
             }
             catch (Exception ex)
             {
@@ -317,11 +325,14 @@ public sealed class ModeController
         return entry;
     }
 
+    private sealed record ReopenCheck(string Name, string[] ProcessNames, long StartedAt);
+
     /// <summary>
     /// Reopens one app from a restore entry. Returns true when the app is open (or already was) so the entry
     /// can be dropped; returns false (entry stays for a later retry) when it could not be launched.
+    /// Successful launches are added to <paramref name="checks"/> so a health check can confirm they stay up.
     /// </summary>
-    private bool RelaunchEntry(RestoreEntry entry, AppRule? rule, SwitchResult res)
+    private bool RelaunchEntry(RestoreEntry entry, AppRule? rule, SwitchResult res, List<ReopenCheck> checks)
     {
         var processNames = rule != null && rule.ProcessNames.Count > 0 ? rule.ProcessNames : entry.ProcessNames;
         if (processNames.Count > 0 && ProcessHelper.CountRunning(processNames) > 0)
@@ -332,6 +343,7 @@ public sealed class ModeController
         if (!canLaunch || string.IsNullOrWhiteSpace(launchPath))
         {
             res.Errors.Add($"{entry.Name} has no launch path, so it cannot be reopened automatically");
+            _store.Log($"Cannot reopen {entry.Name}: no launch path (or reopening is turned off)");
             return false;
         }
 
@@ -359,6 +371,8 @@ public sealed class ModeController
             ProcessHelper.Launch(launchPath, args);
             res.ReopenedApps.Add(entry.Name);
             _store.Log($"Reopened {entry.Name} -> {launchPath} {args}");
+            var names = processNames.Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+            if (names.Length > 0) checks.Add(new ReopenCheck(entry.Name, names, Environment.TickCount64));
             return true;
         }
         catch (Exception ex)
@@ -367,6 +381,47 @@ public sealed class ModeController
             _store.Log($"Failed to reopen {entry.Name}: {ex.Message}");
             return false;
         }
+    }
+
+    private async Task VerifyReopensAsync(List<ReopenCheck> checks, SwitchResult res)
+    {
+        if (checks.Count == 0) return;
+        var results = await Task.WhenAll(checks.Select(CheckReopenAsync)).ConfigureAwait(false);
+        foreach (var r in results)
+        {
+            if (r == null) continue;
+            res.Errors.Add(r.Value.Error);
+            _store.Log(r.Value.Log);
+        }
+    }
+
+    /// <summary>
+    /// A launch that reports success can still die straight away (bad arguments, missing files, a launcher that
+    /// fails). Wait for the app's process to appear and stay up for a moment; null means healthy.
+    /// </summary>
+    private static async Task<(string Error, string Log)?> CheckReopenAsync(ReopenCheck check)
+    {
+        const int StartTimeoutMs = 10000;
+        const int SettleMs = 1500;
+        long hardDeadline = check.StartedAt + StartTimeoutMs;
+        long? firstSeen = null;
+        while (true)
+        {
+            long now = Environment.TickCount64;
+            if (ProcessHelper.CountRunning(check.ProcessNames) > 0)
+            {
+                firstSeen ??= now;
+                if (now - firstSeen.Value >= SettleMs) return null; // running and stayed up
+            }
+            long deadline = firstSeen.HasValue ? Math.Max(hardDeadline, firstSeen.Value + SettleMs) : hardDeadline;
+            if (now >= deadline) break;
+            await Task.Delay(200).ConfigureAwait(false);
+        }
+
+        string problem = firstSeen.HasValue ? "exited right after relaunch" : $"did not start within {StartTimeoutMs / 1000} s";
+        return (
+            $"{check.Name} {problem} — check its launch path and arguments in Settings",
+            $"Health check failed for {check.Name}: {problem}");
     }
 
     private static string BuildGameModeSummary(SwitchResult res)
@@ -414,12 +469,13 @@ public sealed class ModeController
 
         res.MemoryBefore = SystemInfo.GetMemory();
         res.VramBefore = SystemInfo.QueryVram();
+        var reopenChecks = new List<ReopenCheck>();
 
         foreach (var entry in _state.Restore.ToList())
         {
             if (!entry.WasRunning) continue;
             var rule = cfg.Apps.FirstOrDefault(a => string.Equals(a.Id, entry.RuleId, StringComparison.OrdinalIgnoreCase));
-            RelaunchEntry(entry, rule, res);
+            RelaunchEntry(entry, rule, res, reopenChecks);
         }
 
         // Restore the power plan that was active before any mode was switched on.
@@ -446,12 +502,13 @@ public sealed class ModeController
         _state.SavedAtLocal = DateTime.Now;
         _store.SaveState(_state);
 
+        // Let freshly started apps prove they stay up (and settle a little) before reporting back.
+        await VerifyReopensAsync(reopenChecks, res).ConfigureAwait(false);
+        await Task.Delay(250).ConfigureAwait(false);
+
         res.MemoryAfter = SystemInfo.GetMemory();
         res.VramAfter = SystemInfo.QueryVram();
         res.Summary = BuildWorkSummary(res);
-
-        // Let freshly started apps settle a little before reporting back.
-        await Task.Delay(250).ConfigureAwait(false);
 
         _store.Log($"Work mode on: reopened [{string.Join(", ", res.ReopenedApps)}]");
         return res;

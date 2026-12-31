@@ -10,6 +10,9 @@ namespace GameModeTray;
 /// </summary>
 internal static class BrowserSession
 {
+    /// <summary>Upper bound for captured tab URLs so the command line / restore entry cannot grow without limit.</summary>
+    public const int MaxCapturedTabs = 50;
+
     private static readonly Regex StartupPageRx = new(@"user_pref\(\s*""browser\.startup\.page""\s*,\s*(\d+)\s*\)", RegexOptions.Compiled);
 
     public static string? GetProfilesRoot(AppRule rule)
@@ -81,9 +84,14 @@ internal static class BrowserSession
         return exe.Contains("zen") ? 3 : 1;
     }
 
-    /// <summary>Open tab URLs of the last/current session. Works while the browser runs and after a clean exit.</summary>
-    public static List<string> GetOpenTabUrls(AppRule rule)
+    /// <summary>
+    /// Open tab URLs of the last/current session (capped at <see cref="MaxCapturedTabs"/>).
+    /// Works while the browser runs and after a clean exit. <paramref name="truncated"/> is true when more
+    /// tabs were open than could be captured.
+    /// </summary>
+    public static List<string> GetOpenTabUrls(AppRule rule, out bool truncated)
     {
+        truncated = false;
         var urls = new List<string>();
         try
         {
@@ -101,7 +109,7 @@ internal static class BrowserSession
             foreach (var file in candidates)
             {
                 if (!File.Exists(file)) continue;
-                var tabs = ParseSessionTabs(File.ReadAllBytes(file));
+                var tabs = ParseSessionTabs(File.ReadAllBytes(file), out truncated);
                 if (tabs.Count > 0) return tabs;
             }
         }
@@ -109,8 +117,9 @@ internal static class BrowserSession
         return urls;
     }
 
-    public static List<string> ParseSessionTabs(byte[] raw)
+    public static List<string> ParseSessionTabs(byte[] raw, out bool truncated)
     {
+        truncated = false;
         var result = new List<string>();
         byte[] json = MozLz4Decompress(raw);
         using var doc = JsonDocument.Parse(json);
@@ -132,8 +141,12 @@ internal static class BrowserSession
                 if (url == null) continue;
                 if (!IsInterestingUrl(url)) continue;
                 if (result.Contains(url, StringComparer.Ordinal)) continue;
+                if (result.Count >= MaxCapturedTabs)
+                {
+                    truncated = true; // there is at least one more tab than we keep
+                    return result;
+                }
                 result.Add(url);
-                if (result.Count >= 50) return result;
             }
         }
         return result;

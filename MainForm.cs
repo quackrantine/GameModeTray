@@ -91,8 +91,8 @@ public sealed class MainForm : Form
         _lv.HideSelection = false;
         _lv.Columns.Add("App", 175);
         _lv.Columns.Add("Right now", 78);
-        _lv.Columns.Add("How it closes", 160);
-        _lv.Columns.Add("Reopens from", 350);
+        _lv.Columns.Add("How it closes", 190);
+        _lv.Columns.Add("Reopens from", 349);
         Controls.Add(_lv);
 
         // ---- list buttons
@@ -410,8 +410,10 @@ public sealed class MainForm : Form
     private static string BehaviorText(AppRule rule)
     {
         bool force = string.Equals(rule.CloseMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase);
-        if (!rule.CanLaunch) return force ? "Force-close only" : "Close only";
-        if (force) return "Force-close, reopen";
+        bool fallback = string.Equals(rule.CloseMethod, CloseMethods.GracefulThenKill, StringComparison.OrdinalIgnoreCase);
+        if (force) return rule.CanLaunch ? "Force-close, reopen" : "Force-close only";
+        if (fallback) return rule.CanLaunch ? "Graceful → force-close, reopen" : "Graceful → force-close only";
+        if (!rule.CanLaunch) return "Close only";
         return rule.IsBrowser ? "Close window, restore tabs" : "Close, then reopen";
     }
 

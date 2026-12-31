@@ -29,7 +29,10 @@ internal static class RuleFactory
         else if (ChromiumExes.Contains(lower)) rule.BrowserKind = BrowserKinds.Chromium;
 
         // Tray apps ignore the window-close button / are Electron trees: force-close is the reliable default.
-        if (lower is "telegram.exe" or "discord.exe" or "discordptb.exe" or "discordcanary.exe" or "nvidia broadcast.exe" or "qbittorrent.exe" or "microsoft teams.exe")
+        // qBittorrent gets a grace period first so active downloads can stop cleanly.
+        if (lower == "qbittorrent.exe")
+            rule.CloseMethod = CloseMethods.GracefulThenKill;
+        else if (lower is "telegram.exe" or "discord.exe" or "discordptb.exe" or "discordcanary.exe" or "nvidia broadcast.exe" or "microsoft teams.exe")
             rule.CloseMethod = CloseMethods.Kill;
 
         return rule;

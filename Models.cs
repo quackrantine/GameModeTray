@@ -14,6 +14,7 @@ public static class ModeIds
 public static class CloseMethods
 {
     public const string Graceful = "graceful";
+    public const string GracefulThenKill = "graceful-kill";
     public const string Kill = "kill";
 }
 
@@ -61,7 +62,10 @@ public sealed class AppRule
     public string LaunchPath { get; set; } = "";
     public string LaunchArgs { get; set; } = "";
 
-    /// <summary>"graceful" = ask windows to close and wait (never force-kills), "kill" = terminate the process tree.</summary>
+    /// <summary>
+    /// "graceful" = ask windows to close and wait (never force-kills), "graceful-kill" = ask windows to close,
+    /// then terminate what is left after the grace period, "kill" = terminate the process tree immediately.
+    /// </summary>
     public string CloseMethod { get; set; } = CloseMethods.Graceful;
 
     /// <summary>"none", "firefox" or "chromium" — browsers get their tabs restored.</summary>

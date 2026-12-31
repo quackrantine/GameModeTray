@@ -33,7 +33,12 @@ anywhere and run it; it sits in the notification area and offers *Start with Win
 | **Work** | nothing (reopens everything the previous mode closed) | — |
 
 Everything is editable: add, rename, delete modes, tick which apps each mode closes, edit launch
-arguments, force-close vs graceful close, power plan per mode, memory trim per mode.
+arguments, close style (close gracefully / close gracefully then force-close / force-close), power
+plan per mode, memory trim per mode.
+
+Default close styles: Telegram, Discord and NVIDIA Broadcast are force-closed because they hide to
+the tray instead of exiting; browsers are asked to close; qBittorrent is asked to close first and
+force-closed after the grace period if it is still open.
 
 ## Scanning apps
 
@@ -62,15 +67,28 @@ The same scan is available from the command line: `GameModeTray.exe scan [mode]`
 Switching to a mode:
 
 1. Closes every app ticked for that mode that is currently running:
-   - **graceful** — posts `WM_CLOSE` to the app's visible windows and waits (10 s for browsers, 4 s
-     otherwise). It never force-kills; if the app refuses to close it is reported and left open.
-   - **force-close** — terminates the process tree (for tray apps such as Telegram / Discord that only
-     hide their window, and for NVIDIA Broadcast / qBittorrent).
+   - **Close gracefully** (`graceful`) — posts `WM_CLOSE` to the app's visible windows and waits
+     (10 s for browsers, 4 s otherwise). It never force-kills; if the app refuses to close it is
+     reported and left open.
+   - **Close gracefully, then force-close** (`graceful-kill`) — asks the app to close and waits the
+     same grace period, then terminates whatever is still running. If the app has no visible window
+     (a tray-only app), there is nothing to ask and it is force-closed right away. This is the
+     default for qBittorrent.
+   - **Force-close** (`kill`) — terminates the process tree immediately. This is the default for
+     Telegram, Discord and NVIDIA Broadcast, which only hide their window when asked to close.
+   - ⚠ Force-closing (immediately or as the fallback) can lose unsaved work or interrupt active
+     downloads in apps that do not save their state. The Edit app box shows a warning for these two
+     styles; pick **Close gracefully** for anything you are unsure about.
    - Firefox-based browsers (Zen, Firefox, ...) get their session files backed up and their open tab
      URLs captured. If the browser is not set to "restore previous session" on startup, the captured
-     URLs are passed on relaunch.
+     URLs are passed on relaunch. At most 50 URLs are captured; when more tabs were open the notice
+     appears in the switch summary, `log.txt` and `GameModeTray.exe tabs`.
 2. Reopens apps that the *previous* mode closed but this mode keeps (e.g. Ultra Performance →
-   Multiplayer reopens Discord and NVIDIA Broadcast).
+   Multiplayer reopens Discord and NVIDIA Broadcast). Every reopened app gets a quick **health
+   check**: the tray waits for the app's process to appear (up to 10 s, launchers take a moment) and
+   stay up for about 1.5 s afterwards. If it exits immediately or never starts, the switch reports
+   it in the notification / CLI output and writes `Health check failed for <app>` to `log.txt`
+   instead of failing silently.
 3. Switches the power plan if the mode uses a different one than the active plan (Ultimate
    Performance by default; per mode or global). The plan that was active before is remembered.
 4. Optionally trims working sets of user processes to release cached RAM.
@@ -144,7 +162,7 @@ Switch commands print what was closed/reopened and the RAM/VRAM change. Exit cod
       "processNames": ["Telegram"],        // without .exe
       "launchPath": "%APPDATA%\\Telegram Desktop\\Telegram.exe",
       "launchArgs": "",
-      "closeMethod": "kill",               // "graceful" or "kill"
+      "closeMethod": "kill",               // "graceful", "graceful-kill" or "kill"
       "browserKind": "none",               // "none", "firefox", "chromium"
       "canLaunch": true,
       "closeInModes": ["multiplayer", "ultra"]
@@ -194,10 +212,16 @@ Source layout:
 
 ## Known limits
 
-- Not all tray apps behave like normal windows; those are best force-closed (`kill`).
-- Closing Zen/Firefox is done by asking the window to close; if the browser shows a "confirm close"
-  prompt, the switch reports it as still open instead of forcing it.
-- Tab capture reads Firefox's `sessionstore` files (mozLz4), limited to the first 50 non-internal URLs.
+- Not all tray apps behave like normal windows; for those use force-close (`kill`) or
+  graceful-then-force-close (`graceful-kill`).
+- Closing Zen/Firefox with `graceful` is done by asking the window to close; if the browser shows a
+  "confirm close" prompt, the switch reports it as still open instead of forcing it. With
+  `graceful-kill` it is force-closed after the grace period.
+- Tab capture reads Firefox's `sessionstore` files (mozLz4), limited to the first 50 non-internal
+  URLs; truncation is reported in the switch summary, `log.txt` and `tabs` output.
+- The relaunch health check waits up to 10 s for a reopened app to start and 1.5 s for it to stay
+  up. A very slow app can therefore get a warning even though it opens later, and rules whose
+  `processNames` do not match the app's real executable are reported as not starting.
 - The per-app GPU counters depend on Windows' GPU performance counters being enabled (they are by
   default on Windows 10/11 with WDDM 2.x drivers).
 - Modes are not hotkeys; switching is via tray click or CLI.

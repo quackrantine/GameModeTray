@@ -9,6 +9,7 @@ public sealed class EditAppForm : Form
     private readonly TextBox _txtPath = new();
     private readonly TextBox _txtArgs = new();
     private readonly ComboBox _cmbClose = new();
+    private readonly Label _lblCloseHint = new();
     private readonly ComboBox _cmbBrowser = new();
     private readonly CheckBox _cbCanLaunch = new();
     private readonly Button _btnOk = new();
@@ -53,9 +54,19 @@ public sealed class EditAppForm : Form
         _cmbClose.Items.AddRange(new object[]
         {
             "Close gracefully (ask windows to close)",
+            "Close gracefully, then force-close if still open",
             "Force-close (kill the process tree)",
         });
-        _cmbClose.SelectedIndex = string.Equals(rule.CloseMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+        _cmbClose.SelectedIndex = CloseIndex(rule.CloseMethod);
+        _cmbClose.SelectedIndexChanged += (_, _) => UpdateCloseHint();
+
+        _lblCloseHint.AutoSize = false;
+        _lblCloseHint.AutoEllipsis = true;
+        _lblCloseHint.Location = new Point(16, 266);
+        _lblCloseHint.Size = new Size(608, 18);
+        _lblCloseHint.ForeColor = Color.FromArgb(160, 30, 30);
+        Controls.Add(_lblCloseHint);
+        UpdateCloseHint();
 
         AddRow("Browser type:", _cmbBrowser, 206);
         _cmbBrowser.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -100,6 +111,21 @@ public sealed class EditAppForm : Form
         field.Location = new Point(210, y);
         field.Size = new Size(340, 25);
         Controls.Add(field);
+    }
+
+    private static int CloseIndex(string? closeMethod) =>
+        string.Equals(closeMethod, CloseMethods.Kill, StringComparison.OrdinalIgnoreCase) ? 2
+        : string.Equals(closeMethod, CloseMethods.GracefulThenKill, StringComparison.OrdinalIgnoreCase) ? 1
+        : 0;
+
+    private void UpdateCloseHint()
+    {
+        _lblCloseHint.Text = _cmbClose.SelectedIndex switch
+        {
+            2 => "Ends the app immediately. Unsaved work, active downloads or caches may be lost.",
+            1 => "Asks the app to close, then force-closes it after a few seconds. Unsaved work may be lost.",
+            _ => "Asks the app to close. If it refuses, it stays open and the switch reports it.",
+        };
     }
 
     private void Browse()
@@ -148,7 +174,12 @@ public sealed class EditAppForm : Form
             ProcessNames = processes,
             LaunchPath = path,
             LaunchArgs = _txtArgs.Text.Trim(),
-            CloseMethod = _cmbClose.SelectedIndex == 1 ? CloseMethods.Kill : CloseMethods.Graceful,
+            CloseMethod = _cmbClose.SelectedIndex switch
+            {
+                2 => CloseMethods.Kill,
+                1 => CloseMethods.GracefulThenKill,
+                _ => CloseMethods.Graceful,
+            },
             BrowserKind = _cmbBrowser.SelectedIndex switch
             {
                 1 => BrowserKinds.Firefox,
