@@ -7,6 +7,13 @@ were in.
 
 No installer, no admin rights, no dependencies: a single `GameModeTray.exe` (self-contained, ~47 MB).
 
+## Download
+
+Grab the latest **`GameModeTray.exe`** from the
+[Releases page](https://github.com/quackrantine/GameModeTray/releases/latest). It is a single
+self-contained file (win-x64, .NET runtime bundled) — no installer and no .NET install needed. Put it
+anywhere and run it; it sits in the notification area and offers *Start with Windows*.
+
 ## Using it
 
 - **Left-click** the tray icon: Work → default mode (Multiplayer), any mode → Work.
