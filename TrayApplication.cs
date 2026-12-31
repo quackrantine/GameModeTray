@@ -208,7 +208,11 @@ public sealed class TrayApplication : ApplicationContext
         if (covers.Length > 72) covers = covers[..71] + "…";
         _miCovers.Text = covers;
         _miAutostart.Checked = cfg.StartWithWindows;
+        UpdateStatsText();
+    }
 
+    private void UpdateStatsText()
+    {
         string stats = $"RAM {_cachedMem.AvailGB:0.0} GB free";
         if (_cachedVram is { } v) stats += $" · VRAM {v.UsedGB:0.0} of {v.TotalGB:0.0} GB used";
         _miStats.Text = stats;
@@ -244,7 +248,8 @@ public sealed class TrayApplication : ApplicationContext
     private void OnTimerTick()
     {
         _cachedMem = SystemInfo.GetMemory();
-        TryRefreshVramInBackground();
+        if (_controller.Config.LiveVramPolling)
+            TryRefreshVramInBackground();
         ApplyTooltip();
     }
 
@@ -261,7 +266,7 @@ public sealed class TrayApplication : ApplicationContext
             PostUi(() =>
             {
                 _cachedVram = v;
-                ApplyTexts();
+                UpdateStatsText();
                 ApplyTooltip();
             });
         });

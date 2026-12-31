@@ -27,6 +27,7 @@ public sealed class MainForm : Form
     private readonly ComboBox _cmbDefaultPlan = new();
     private readonly CheckBox _cbAuto = new();
     private readonly CheckBox _cbNotify = new();
+    private readonly CheckBox _cbTurbo = new();
     private readonly Button _btnOk = new();
     private readonly Button _btnCancel = new();
     private bool _loading;
@@ -50,7 +51,7 @@ public sealed class MainForm : Form
         Text = "GameModeTray Settings";
         Font = new Font("Segoe UI", 9f);
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(820, 592);
+        ClientSize = new Size(820, 622);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -125,8 +126,14 @@ public sealed class MainForm : Form
         _cbNotify.Checked = _config.ShowNotifications;
         Controls.Add(_cbNotify);
 
-        SetupButton(_btnOk, "Save", 626, 544, 84);
-        SetupButton(_btnCancel, "Cancel", 718, 544, 84);
+        _cbTurbo.Text = "Turbo mode: live background VRAM polling (polls nvidia-smi every 8 s; leave off if gaming stutters)";
+        _cbTurbo.AutoSize = true;
+        _cbTurbo.Location = new Point(14, 526);
+        _cbTurbo.Checked = _config.LiveVramPolling;
+        Controls.Add(_cbTurbo);
+
+        SetupButton(_btnOk, "Save", 626, 574, 84);
+        SetupButton(_btnCancel, "Cancel", 718, 574, 84);
         AcceptButton = _btnOk;
         CancelButton = _btnCancel;
         Controls.AddRange(new Control[] { _btnOk, _btnCancel });
@@ -502,6 +509,7 @@ public sealed class MainForm : Form
     {
         _config.StartWithWindows = _cbAuto.Checked;
         _config.ShowNotifications = _cbNotify.Checked;
+        _config.LiveVramPolling = _cbTurbo.Checked;
         if (_cmbDefault.SelectedItem is GameMode defaultMode) _config.DefaultModeId = defaultMode.Id;
         if (_config.FindMode(_config.DefaultModeId) == null && _config.Modes.Count > 0)
             _config.DefaultModeId = _config.Modes[0].Id;

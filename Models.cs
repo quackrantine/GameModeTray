@@ -96,6 +96,12 @@ public sealed class Config
     public bool StartWithWindows { get; set; } = true;
     public bool ShowNotifications { get; set; } = true;
 
+    /// <summary>
+    /// When false (default), VRAM is only queried on demand (startup, menu open, mode switch, CLI status).
+    /// When true ("Turbo mode"), polls nvidia-smi every 8 seconds in the background to keep the tooltip live.
+    /// </summary>
+    public bool LiveVramPolling { get; set; } = false;
+
     /// <summary>Mode used when left-clicking the tray icon from Work mode.</summary>
     public string DefaultModeId { get; set; } = "";
 
